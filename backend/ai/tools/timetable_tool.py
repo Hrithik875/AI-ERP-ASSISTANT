@@ -43,6 +43,11 @@ class TimetableTool(BaseTool):
             if not course_code:
                 return {"error": "Missing 'course_code' parameter"}
             
+            from .utils import resolve_course
+            resolved_code, _ = resolve_course(course_code)
+            if resolved_code:
+                course_code = resolved_code
+            
             sql = "SELECT day_of_week, start_time, end_time, room, faculty_name FROM vw_timetable_summary WHERE course_code = %s ORDER BY FIELD(day_of_week, 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'), start_time"
             results = execute_query(sql, (course_code,))
             return {"schedule": results}

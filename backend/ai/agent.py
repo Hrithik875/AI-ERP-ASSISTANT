@@ -183,7 +183,7 @@ def _plain_generic_render(tool_results: dict, question: str, tool_name: str = ""
     # --- Dispatch to specific renderers based on result keys ---
 
     # Attendance: course_summary (statistics block)
-    if "statistics" in tool_results and "course_code" in tool_results:
+    if "statistics" in tool_results and "course_code" in tool_results and "avg_attendance_pct" in tool_results["statistics"]:
         stats = tool_results["statistics"]
         course = tool_results.get("course_code", "")
         return (
@@ -241,9 +241,20 @@ def _plain_generic_render(tool_results: dict, question: str, tool_name: str = ""
         if not perf:
             return "**No department performance data found.**"
         # Re-wrap and recurse
-        return _plain_generic_render(
-            {"departments": perf, "total_departments": len(perf)}, question, tool_name
-        )
+    # Announcements
+    if "announcements" in tool_results:
+        ann = tool_results["announcements"]
+        if not ann:
+            return "**No active announcements found.**"
+        lines = [f"**Recent Announcements ({len(ann)} latest)**\n"]
+        for a in ann:
+            dept = f" ({a.get('department')})" if a.get("department") else ""
+            prio = f" `[{a.get('priority', '').upper()}]`" if a.get("priority") else ""
+            pub = f" *(Published: {str(a.get('published_at'))[:10]})*" if a.get("published_at") else ""
+            lines.append(f"- **{a.get('title', 'Notice')}**{dept}{prio}{pub}")
+            if a.get("content"):
+                lines.append(f"  {a.get('content')}\n")
+        return "\n".join(lines).strip()
 
     # Faculty: by_course or search
     if "faculty" in tool_results:
@@ -277,7 +288,38 @@ def _plain_generic_render(tool_results: dict, question: str, tool_name: str = ""
                 str(g.get("final_exam_marks", "")),
                 str(g.get("final_grade", "")),
             ]) + " |")
-        return f"**Grades for {usn}**\n\n" + "\n".join(rows)
+    # Grades: course_grades / course_statistics
+    if "course_statistics" in tool_results:
+        stats = tool_results["course_statistics"]
+        course = tool_results.get("course_code", "")
+        avg_m = f"{float(stats.get('avg_final_marks', 0)):.1f}" if stats.get("avg_final_marks") is not None else "N/A"
+        fails = stats.get("fail_count", 0)
+
+        lines = [
+            f"**Grade Overview for {course}**\n",
+            f"- Average Final Marks: **{avg_m}**",
+            f"- Total Failing Students: **{fails}**\n"
+        ]
+
+        top_students = tool_results.get("top_students", [])
+        if top_students:
+            lines.append(f"**Top Student Grades in {course}:**\n")
+            headers = ["USN", "Student", "IA1", "IA2", "IA3", "Final", "Grade"]
+            sep = "|".join("---" for _ in headers)
+            lines.append("| " + " | ".join(headers) + " |")
+            lines.append("| " + sep + " |")
+            for s in top_students:
+                lines.append("| " + " | ".join([
+                    str(s.get("usn", "")),
+                    str(s.get("student_name", "")),
+                    str(s.get("ia1_marks", "")),
+                    str(s.get("ia2_marks", "")),
+                    str(s.get("ia3_marks", "")),
+                    str(s.get("final_exam_marks", "")),
+                    str(s.get("final_grade", "")),
+                ]) + " |")
+
+        return "\n".join(lines)
 
     # Schedule / timetable
     if "schedule" in tool_results:
@@ -388,8 +430,15 @@ def _keyword_fallback_route(question: str) -> tuple:
             return "GradesTool", {"action": "top_performers", "course_code": course_code}
         if "fail" in q and course_code:
             return "GradesTool", {"action": "failing_students", "course_code": course_code}
-        if course_code:
-            return "GradesTool", {"action": "course_grades", "course_code": course_code}
+    # Announcement keywords
+    if any(k in q for k in ("announcement", "announcements", "notice", "notices", "circular", "circulars", "news")):
+        return "AnnouncementTool", {"action": "recent"}
+
+    # Faculty keywords
+    if any(k in q for k in ("faculty", "professor", "teacher", "instructor", "lecturer", "who teaches", "who handles")):
+        course_match = re.search(r'\b([A-Z]{2,3}\d{3})\b', question.upper())
+        course_code = course_match.group(1) if course_match else None
+        return "FacultyTool", {"action": "by_course", "course_name": question, "course_code": course_code}
 
     return None, None
 
@@ -423,7 +472,7 @@ def classify_query(query: str, history: list = None) -> str:
     q_lower = query.lower()
     doc_keywords = [
         "document", "documents", "policy", "policies", "syllabus", "manual",
-        "circular", "circulars", "notice", "regulation", "regulations", "guideline"
+        "regulation", "regulations", "guideline"
     ]
     erp_keywords = [
         "attendance", "absent", "present", "grade", "grades", "marks", "gpa", "cgpa", "schedule",
@@ -433,7 +482,9 @@ def classify_query(query: str, history: list = None) -> str:
         # Phase 9: added explicit faculty/teacher routing keywords so 'who teaches'
         # is caught by fast-path and never falls through to LLM fallback.
         "teaches", "who teach", "instructor", "lecturer", "professor", "who is the teacher",
-        "who is teaching",
+        "who is teaching", "handles",
+        # Announcements in DB
+        "announcement", "announcements", "notice", "notices", "circular", "circulars",
     ]
 
     # Fast deterministic pre-checks (no LLM call)
@@ -503,8 +554,9 @@ def execute_tool_query(
     # 1. Build compact tool definitions (Phase 10: compact schema cuts extraction prompt from 4.8k chars to 1.5k chars)
     tools_str = """- AttendanceTool: student_summary(usn/name), course_summary(course_code), risk_list(course_code?), calculate_classes_needed(usn/name, target_pct), calculate_classes_can_miss(usn/name, target_pct)
 - AnalyticsTool: department_performance(department?), overall_stats()
+- AnnouncementTool: recent(limit?), department(department)
 - TimetableTool: course_schedule(course_code), day_schedule(day), faculty_schedule(employee_code)
-- FacultyTool: by_course(course_code), search(name/department), profile(employee_code), workload(employee_code)
+- FacultyTool: by_course(course_code/course_name), search(name/department), profile(employee_code), workload(employee_code)
 - GradesTool: student_grades(usn), course_grades(course_code), top_performers(course_code), failing_students(course_code)
 - StudentTool: profile(usn), search(name/department/semester)
 - CourseTool: search(department?), details(course_code), statistics(course_code)
@@ -521,7 +573,9 @@ ROUTING RULES:
 - "schedule", "timetable", "classes on [day]" -> TimetableTool. (e.g. "timetable for CS601" -> {{"tool_name":"TimetableTool","params":{{"action":"course_schedule","course_code":"CS601"}}}})
 - "departments", "department list", "how many departments", "list them" -> {{"tool_name":"AnalyticsTool","params":{{"action":"department_performance"}}}}
 - "overall stats", "institution count", "total students" -> {{"tool_name":"AnalyticsTool","params":{{"action":"overall_stats"}}}}
-- "who teaches [course]" -> FacultyTool(action='by_course', course_code='...')
+- "announcements", "recent notices", "circulars", "updates" -> {{"tool_name":"AnnouncementTool","params":{{"action":"recent"}}}}
+- "who teaches [course]", "which faculty handles [course]" -> {{"tool_name":"FacultyTool","params":{{"action":"by_course","course_name":"[course]"}}}}
+- "grades for [course]", "marks for [course]" -> {{"tool_name":"GradesTool","params":{{"action":"course_grades","course_code":"[course]"}}}}
 - NEVER route attendance queries to TimetableTool."""
 
     json_resp = ""
@@ -583,7 +637,7 @@ ROUTING RULES:
         # Reserve LLM formatting for complex reasoning / conversational context.
         use_direct_render = (
             selected_tool.name in (
-                "AttendanceTool", "AnalyticsTool", "TimetableTool",
+                "AttendanceTool", "AnalyticsTool", "AnnouncementTool", "TimetableTool",
                 "CourseTool", "GradesTool", "FacultyTool", "StudentTool"
             )
             and not (selected_tool.name == "AttendanceTool" and params.get("action") in (

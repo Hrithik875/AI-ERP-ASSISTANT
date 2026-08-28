@@ -70,30 +70,20 @@ class FacultyTool(BaseTool):
             return {"results": results}
 
         elif action == "by_course":
-            # Phase 9: look up faculty who teach a given course (by code or name).
-            # Used for queries like "Who teaches machine learning?" / "Who is the CS601 instructor?"
+            # Look up faculty who teach a given course (by code, name, or acronym)
             course_code = params.get("course_code")
             course_name = params.get("course_name")
+            target = course_code or course_name
 
-            if not course_code and not course_name:
+            if not target:
                 return {"error": "Provide 'course_code' or 'course_name' for by_course action"}
 
-            # Resolve course_code from course_name if only name is given
-            if not course_code and course_name:
-                code_rows = execute_query(
-                    "SELECT course_code FROM courses WHERE LOWER(course_name) LIKE %s LIMIT 1",
-                    (f"%{course_name.lower()}%",)
-                )
-                if code_rows:
-                    course_code = code_rows[0]["course_code"]
-                else:
-                    return {
-                        "message": (
-                            f"No course named '{course_name}' was found in the database. "
-                            "Please check the course name or use the course code directly."
-                        ),
-                        "found": False,
-                    }
+            from .utils import resolve_course
+            resolved_code, resolved_name = resolve_course(target)
+            if resolved_code:
+                course_code = resolved_code
+            elif resolved_name:
+                course_code = resolved_name
 
             # Look up faculty via vw_timetable_summary (clean join of faculty, timetable, courses)
             sql = """

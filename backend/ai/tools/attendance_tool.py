@@ -75,6 +75,12 @@ class AttendanceTool(BaseTool):
         except (ValueError, TypeError):
             target_pct = 75.0
 
+        if course_code:
+            from .utils import resolve_course
+            resolved_code, _ = resolve_course(course_code)
+            if resolved_code:
+                course_code = resolved_code
+
         logger.info(f"AttendanceTool executing action: {action} with params: {params}")
 
         if action == "student_summary":

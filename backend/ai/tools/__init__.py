@@ -13,6 +13,7 @@ from .course_tool import CourseTool
 from .timetable_tool import TimetableTool
 from .analytics_tool import AnalyticsTool
 from .document_tool import DocumentTool
+from .announcement_tool import AnnouncementTool
 
 # Registry of all available tools
 REGISTERED_TOOLS = [
@@ -24,6 +25,7 @@ REGISTERED_TOOLS = [
     TimetableTool(),
     AnalyticsTool(),
     DocumentTool(),
+    AnnouncementTool(),
 ]
 
 def get_tool(tool_name: str) -> BaseTool:

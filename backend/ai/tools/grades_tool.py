@@ -28,6 +28,12 @@ class GradesTool(BaseTool):
         course_code = params.get("course_code")
         limit = params.get("limit", 10)
 
+        if course_code:
+            from .utils import resolve_course
+            resolved_code, _ = resolve_course(course_code)
+            if resolved_code:
+                course_code = resolved_code
+
         logger.info(f"GradesTool executing action: {action} with params: {params}")
 
         if action == "student_grades":
@@ -63,14 +69,22 @@ class GradesTool(BaseTool):
                 FROM vw_course_statistics
                 WHERE course_code = %s
             """
-            results = execute_query(sql, (course_code,))
+            stats_results = execute_query(sql, (course_code,))
             
-            if not results:
-                return {"message": f"No course statistics found for course: {course_code}"}
-                
+            # Fetch student grade records for this course
+            grades_sample = execute_query("""
+                SELECT usn, student_name, ia1_marks, ia2_marks, ia3_marks, final_exam_marks, final_grade
+                FROM vw_grade_summary
+                WHERE course_code = %s
+                ORDER BY final_exam_marks DESC
+                LIMIT 10
+            """, (course_code,))
+            
+            stats = stats_results[0] if stats_results else {}
             return {
                 "course_code": course_code,
-                "statistics": results[0]
+                "course_statistics": stats,
+                "top_students": grades_sample
             }
             
         elif action == "top_performers":
