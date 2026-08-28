@@ -193,14 +193,15 @@ def _plain_generic_render(tool_results: dict, question: str, tool_name: str = ""
         )
 
     # Attendance: student_summary or risk_list records
-    records = (
-        tool_results.get("attendance_records")
-        or tool_results.get("at_risk_students")
-        or tool_results.get("results")
-        or (tool_results.get("calculation") if isinstance(tool_results.get("calculation"), list) else None)
-    )
-    if records and isinstance(records, list) and records:
-        return _plain_attendance_table(tool_results, question)
+    if tool_name == "AttendanceTool" or "attendance_records" in tool_results or "at_risk_students" in tool_results:
+        records = (
+            tool_results.get("attendance_records")
+            or tool_results.get("at_risk_students")
+            or tool_results.get("results")
+            or (tool_results.get("calculation") if isinstance(tool_results.get("calculation"), list) else None)
+        )
+        if records and isinstance(records, list) and records:
+            return _plain_attendance_table(tool_results, question)
 
     # Analytics: departments list
     if "departments" in tool_results:
@@ -345,31 +346,77 @@ def _plain_generic_render(tool_results: dict, question: str, tool_name: str = ""
             rows.append("| " + " | ".join(str(s.get(h, "")) for h in display) + " |")
         return "**Schedule**\n\n" + "\n".join(rows)
 
+    # Faculty profile
+    if "profile" in tool_results and (
+        tool_name == "FacultyTool"
+        or "faculty_name" in tool_results.get("profile", {})
+        or "employee_code" in tool_results.get("profile", {})
+    ):
+        p = tool_results["profile"]
+        if not p:
+            return "**No faculty profile found.**"
+        phone_str = f"\n- **Phone:** {p.get('phone')}" if p.get('phone') else ""
+        return (
+            f"**Faculty Profile: {p.get('faculty_name', 'Faculty')}**\n\n"
+            f"- **Name:** {p.get('faculty_name', 'N/A')}\n"
+            f"- **Designation:** {p.get('designation', 'Faculty')}\n"
+            f"- **Department:** {p.get('department_name', 'N/A')}\n"
+            f"- **Email:** `{p.get('email', 'N/A')}`\n"
+            f"- **Employee Code:** `{p.get('employee_code', 'N/A')}`"
+            f"{phone_str}"
+        )
+
     # Student profile
-    if "profile" in tool_results:
+    if "profile" in tool_results and (
+        tool_name == "StudentTool"
+        or "usn" in tool_results.get("profile", {})
+        or "student_name" in tool_results.get("profile", {})
+    ):
         p = tool_results["profile"]
         if not p:
             return "**No student profile found.**"
+        cgpa_str = f"\n- **CGPA:** {p.get('cgpa')}" if p.get('cgpa') else ""
         return (
-            f"**Student Profile**\n\n"
-            f"- USN: **{p.get('usn', 'N/A')}**\n"
-            f"- Name: **{p.get('student_name', 'N/A')}**\n"
-            f"- Department: {p.get('department_name', 'N/A')} ({p.get('department_code', 'N/A')})\n"
-            f"- Semester: {p.get('semester', 'N/A')}, Section: {p.get('section', 'N/A')}\n"
-            f"- CGPA: {p.get('cgpa', 'N/A')}"
+            f"**Student Profile: {p.get('student_name', 'Student')}**\n\n"
+            f"- **Name:** {p.get('student_name', 'N/A')}\n"
+            f"- **USN:** `{p.get('usn', 'N/A')}`\n"
+            f"- **Email:** `{p.get('email', 'N/A')}`\n"
+            f"- **Department:** {p.get('department_name', 'N/A')} ({p.get('department_code', 'N/A')})\n"
+            f"- **Semester:** {p.get('semester', 'N/A')} | **Section:** {p.get('section', 'N/A')}"
+            f"{cgpa_str}"
         )
 
     # Generic: try to render any list-of-dicts as a table
     for key in ("results", "top_performers", "failing_students"):
         rows_data = tool_results.get(key)
         if rows_data and isinstance(rows_data, list) and rows_data:
+            col_map = {
+                "usn": "USN",
+                "student_name": "Student Name",
+                "faculty_name": "Faculty Name",
+                "employee_code": "Emp Code",
+                "department_code": "Dept",
+                "department_name": "Department",
+                "email": "Email",
+                "phone": "Phone",
+                "designation": "Designation",
+                "semester": "Sem",
+                "section": "Sec",
+                "cgpa": "CGPA",
+                "course_code": "Course Code",
+                "course_name": "Course Name",
+                "final_grade": "Grade",
+                "final_exam_marks": "Final Marks",
+                "avg_attendance_pct": "Avg Attendance",
+                "avg_marks": "Avg Marks",
+            }
             headers = list(rows_data[0].keys())[:8]
             sep = "|".join("---" for _ in headers)
-            header_line = "| " + " | ".join(h.replace("_", " ").title() for h in headers) + " |"
+            header_line = "| " + " | ".join(col_map.get(h, h.replace("_", " ").title()) for h in headers) + " |"
             tbl = [header_line, "| " + sep + " |"]
             for row in rows_data:
-                tbl.append("| " + " | ".join(str(row.get(h, "")) for h in headers) + " |")
-            return f"**Results**\n\n" + "\n".join(tbl)
+                tbl.append("| " + " | ".join(str(row.get(h, "")) if row.get(h) is not None else "-" for h in headers) + " |")
+            return f"**Directory Results ({len(rows_data)} matches)**\n\n" + "\n".join(tbl)
 
     # Last resort: dump JSON as code block
     logger.warning(f"[plain_render] No template matched for tool={tool_name}; dumping raw JSON")
@@ -434,11 +481,21 @@ def _keyword_fallback_route(question: str) -> tuple:
     if any(k in q for k in ("announcement", "announcements", "notice", "notices", "circular", "circulars", "news")):
         return "AnnouncementTool", {"action": "recent"}
 
-    # Faculty keywords
+    # Faculty lookups (email of ..., who teaches ..., contact ...)
+    if any(k in q for k in ("email of", "email id of", "email", "mail of", "contact", "phone of")):
+        clean_name = re.sub(r'\b(email of|email id of|email|mail of|contact|phone of|find|show|get|what is the email of|dr|prof|dr\.|prof\.)\b', '', q, flags=re.I).strip()
+        return "FacultyTool", {"action": "search", "name": clean_name}
+
+    # Faculty teaching queries
     if any(k in q for k in ("faculty", "professor", "teacher", "instructor", "lecturer", "who teaches", "who handles")):
         course_match = re.search(r'\b([A-Z]{2,3}\d{3})\b', question.upper())
         course_code = course_match.group(1) if course_match else None
         return "FacultyTool", {"action": "by_course", "course_name": question, "course_code": course_code}
+
+    # Student lookups (usn of ..., who is student ...)
+    if any(k in q for k in ("usn of", "student", "roll number", "usn")):
+        clean_name = re.sub(r'\b(usn of|student|find|show|get|what is the usn of|who is|the)\b', '', q, flags=re.I).strip()
+        return "StudentTool", {"action": "search", "name": clean_name}
 
     return None, None
 
@@ -485,6 +542,8 @@ def classify_query(query: str, history: list = None) -> str:
         "who is teaching", "handles",
         # Announcements in DB
         "announcement", "announcements", "notice", "notices", "circular", "circulars",
+        # Contact & identity lookups
+        "email", "phone", "contact", "usn of", "who is",
     ]
 
     # Fast deterministic pre-checks (no LLM call)
@@ -574,6 +633,8 @@ ROUTING RULES:
 - "departments", "department list", "how many departments", "list them" -> {{"tool_name":"AnalyticsTool","params":{{"action":"department_performance"}}}}
 - "overall stats", "institution count", "total students" -> {{"tool_name":"AnalyticsTool","params":{{"action":"overall_stats"}}}}
 - "announcements", "recent notices", "circulars", "updates" -> {{"tool_name":"AnnouncementTool","params":{{"action":"recent"}}}}
+- "usn of [name]", "find student [name]", "who is [name]" -> {{"tool_name":"StudentTool","params":{{"action":"search","name":"[name]"}}}}
+- "email of [faculty]", "contact [faculty]", "faculty [name]" -> {{"tool_name":"FacultyTool","params":{{"action":"search","name":"[name]"}}}}
 - "who teaches [course]", "which faculty handles [course]" -> {{"tool_name":"FacultyTool","params":{{"action":"by_course","course_name":"[course]"}}}}
 - "grades for [course]", "marks for [course]" -> {{"tool_name":"GradesTool","params":{{"action":"course_grades","course_code":"[course]"}}}}
 - NEVER route attendance queries to TimetableTool."""
