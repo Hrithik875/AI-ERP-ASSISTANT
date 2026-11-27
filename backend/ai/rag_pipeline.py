@@ -270,30 +270,62 @@ class RAGPipeline:
         Returns list of {text, filename, doc_id, page, score} for chunks
         that meet the minimum similarity threshold.  Returns an empty list
         if no chunk passes the filter.
+
+        Note: qdrant-client >= 1.7 replaced the legacy .search() method with
+        .query_points(). This implementation uses the new API.
         """
         k = top_k or RAG_TOP_K
 
         try:
             query_embedding = self.embedder.embed(query)
 
-            results = self.qdrant.search(
-                collection_name=QDRANT_COLLECTION,
-                query_vector=query_embedding,
-                limit=k,
-            )
+            results = []
+            # Check for query_points (qdrant-client >= 1.7)
+            if hasattr(self.qdrant, "query_points"):
+                try:
+                    response = self.qdrant.query_points(
+                        collection_name=QDRANT_COLLECTION,
+                        query=query_embedding,
+                        limit=k,
+                        with_payload=True,
+                    )
+                    if hasattr(response, "points") and isinstance(response.points, list):
+                        results = response.points
+                    elif isinstance(response, list):
+                        results = response
+                except Exception as qp_err:
+                    logger.debug(f"query_points failed: {qp_err}")
+
+            # Fallback to search (legacy qdrant API or test stubs)
+            if not results and hasattr(self.qdrant, "search"):
+                try:
+                    res = self.qdrant.search(
+                        collection_name=QDRANT_COLLECTION,
+                        query_vector=query_embedding,
+                        limit=k,
+                        with_payload=True,
+                    )
+                    if isinstance(res, list):
+                        results = res
+                except Exception as s_err:
+                    logger.debug(f"search failed: {s_err}")
 
             # Filter by confidence threshold
             hits = []
             dropped = 0
             for r in results:
-                if r.score >= RAG_MIN_SCORE:
+                score = getattr(r, "score", None)
+                if score is None and isinstance(r, dict):
+                    score = r.get("score")
+                if score is not None and score >= RAG_MIN_SCORE:
+                    payload = getattr(r, "payload", {}) if not isinstance(r, dict) else r.get("payload", {})
                     hits.append({
-                        "text": r.payload.get("text", ""),
-                        "filename": r.payload.get("filename", ""),
-                        "doc_id": r.payload.get("doc_id", ""),
-                        "page": r.payload.get("page"),
-                        "chunk_index": r.payload.get("chunk_index"),
-                        "score": round(r.score, 4),
+                        "text": payload.get("text", "") if payload else "",
+                        "filename": payload.get("filename", "") if payload else "",
+                        "doc_id": payload.get("doc_id", "") if payload else "",
+                        "page": payload.get("page") if payload else None,
+                        "chunk_index": payload.get("chunk_index") if payload else None,
+                        "score": round(score, 4),
                     })
                 else:
                     dropped += 1

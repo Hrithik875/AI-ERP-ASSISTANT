@@ -192,6 +192,54 @@ def _plain_generic_render(tool_results: dict, question: str, tool_name: str = ""
             f"- Enrolled Students: **{stats.get('enrolled_students', 'N/A')}**"
         )
 
+    # Attendance: calculate_classes_needed / calculate_classes_can_miss
+    # These have different field names from student_summary — render them explicitly.
+    if (
+        tool_results.get("calculation") in ("classes_needed_to_reach_target", "classes_can_miss_safely")
+        and isinstance(tool_results.get("results"), list)
+    ):
+        calc_type = tool_results["calculation"]
+        target_pct = tool_results.get("target_threshold_pct", 75.0)
+        results = tool_results["results"]
+        if not results:
+            return "**No attendance records found for the given student/course.**"
+
+        is_needed = calc_type == "classes_needed_to_reach_target"
+        lines = [
+            f"**Attendance Calculation — {'Classes Needed' if is_needed else 'Safe Classes to Miss'} (Target: {target_pct}%)**\n"
+        ]
+        headers = ["USN", "Student", "Course", "Course Name", "Attended", "Total", "Current %",
+                   "Classes Needed" if is_needed else "Can Miss", "After Attending", "After %", "Already Eligible?"]
+        sep = " | ".join("---" for _ in headers)
+        lines.append("| " + " | ".join(headers) + " |")
+        lines.append("| " + sep + " |")
+        for r in results:
+            curr_pct = r.get("current_attendance_pct", 0)
+            if is_needed:
+                action_val = str(r.get("classes_needed_to_reach_target", 0))
+                proj_attended = str(r.get("projected_attended", ""))
+                proj_pct = f"{float(r.get('projected_attendance_pct', 0)):.2f}%"
+                eligible = "✅ Yes" if r.get("already_eligible") else "❌ No"
+            else:
+                action_val = str(r.get("classes_can_miss_safely", 0))
+                proj_attended = str(r.get("projected_total", ""))
+                proj_pct = f"{float(r.get('projected_attendance_pct', 0)):.2f}%"
+                eligible = "✅ Yes" if not r.get("below_threshold") else "❌ No"
+            lines.append("| " + " | ".join([
+                str(r.get("usn", "")),
+                str(r.get("student_name", "")),
+                str(r.get("course_code", "")),
+                str(r.get("course_name", "")),
+                str(r.get("current_attended", "")),
+                str(r.get("current_total", "")),
+                f"{float(curr_pct):.2f}%",
+                action_val,
+                proj_attended,
+                proj_pct,
+                eligible,
+            ]) + " |")
+        return "\n".join(lines)
+
     # Attendance: student_summary or risk_list records
     if tool_name == "AttendanceTool" or "attendance_records" in tool_results or "at_risk_students" in tool_results:
         records = (
@@ -857,6 +905,43 @@ def process_query(question: str, history: list = None, stream: bool = False) -> 
 
         elif query_type == "document":
             sources = []
+            # ── Relevance pre-check: reject clearly out-of-scope document queries ──
+            # The uploaded corpus is BMSCE academic documents (syllabi, policies,
+            # regulations). Reject questions that are general knowledge / programming
+            # even if the RAG retriever finds partial keyword matches in the corpus.
+            _ood_signals = [
+                "print prime", "prime number", "fibonacci", "sorting algorithm",
+                "write a code", "give a code", "write code", "code to ",
+                "python script", "java program", "c program", "write a program",
+                "how to code", "what is the capital", "weather", "recipe",
+                "stock price", "news", "sports", "movie", "translate",
+            ]
+            if any(sig in question.lower() for sig in _ood_signals):
+                logger.info(f"[domain-gate] Rejecting document query as out-of-domain: '{question[:80]}'")
+                answer = (
+                    "I'm sorry, I can only assist with BMSCE academic ERP queries — "
+                    "such as attendance, grades, timetables, faculty information, "
+                    "student records, announcements, and college policies. "
+                    "Your question appears to be outside that scope."
+                )
+                source_info = "Out-of-domain"
+                tool_used = "Out-of-domain"
+                sources = []
+                if stream:
+                    def _doc_rejection_stream():
+                        yield answer
+                    t_total_ms = int((time.perf_counter() - t_total_start) * 1000)
+                    return {
+                        "answer": None, "answer_stream": _doc_rejection_stream(),
+                        "query_type": "general", "response_time_ms": t_total_ms,
+                        "source_info": source_info, "sources": sources, "tool_used": tool_used,
+                    }
+                elapsed_ms = int((time.perf_counter() - t_total_start) * 1000)
+                return {
+                    "answer": answer, "query_type": "general",
+                    "response_time_ms": elapsed_ms,
+                    "source_info": source_info, "sources": sources, "tool_used": tool_used,
+                }
             try:
                 selected_tool = None
                 for t in REGISTERED_TOOLS:
@@ -914,29 +999,37 @@ def process_query(question: str, history: list = None, stream: bool = False) -> 
                 source_info = "Direct LLM"
                 tool_used = "Direct LLM"
 
-        else:  # general
-            llm = get_llm()
-            t_general_start = time.perf_counter()
+        else:  # general / out-of-domain
+            # ── Strict out-of-domain rejection ──────────────────────────────
+            # Do NOT pass the query to the LLM — this assistant is scoped
+            # exclusively to BMSCE academic ERP data. Answering general
+            # knowledge / programming / trivia questions would mislead users
+            # about the assistant's role.
+            answer = (
+                "I'm sorry, I can only assist with BMSCE academic ERP queries — "
+                "such as attendance, grades, timetables, faculty information, "
+                "student records, announcements, and college policies. "
+                "Your question appears to be outside that scope. "
+                "Please ask something related to the college ERP system."
+            )
+            source_info = "Out-of-domain"
+            tool_used = "Out-of-domain"
+            sources = []
 
-            if stream and hasattr(llm, "generate_stream"):
-                gen = llm.generate_stream(user_message=question)
+            if stream:
+                # Yield the rejection as a single token chunk for SSE compatibility
+                def _rejection_stream():
+                    yield answer
                 t_total_ms = int((time.perf_counter() - t_total_start) * 1000)
                 return {
                     "answer": None,
-                    "answer_stream": gen,
+                    "answer_stream": _rejection_stream(),
                     "query_type": query_type,
                     "response_time_ms": t_total_ms,
-                    "source_info": "Direct LLM",
-                    "sources": [],
-                    "tool_used": "Direct LLM",
+                    "source_info": source_info,
+                    "sources": sources,
+                    "tool_used": tool_used,
                 }
-
-            answer = llm.generate(user_message=question)
-            t_general_ms = int((time.perf_counter() - t_general_start) * 1000)
-            logger.info(f"[timing] general_llm={t_general_ms}ms")
-            source_info = "Direct LLM"
-            tool_used = "Direct LLM"
-            sources = []
 
         elapsed_ms = int((time.perf_counter() - t_total_start) * 1000)
         logger.info(
