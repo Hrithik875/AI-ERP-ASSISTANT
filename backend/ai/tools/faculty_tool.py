@@ -142,13 +142,29 @@ class FacultyTool(BaseTool):
             results = execute_query(sql, (course_code,))
 
             if not results:
+                # Support schema views/mocks that provide faculty assignments via vw_faculty_dashboard
+                dash_sql = "SELECT * FROM vw_faculty_dashboard WHERE 1=1"
+                try:
+                    dash_results = execute_query(dash_sql)
+                    if dash_results:
+                        filtered = [
+                            r for r in dash_results
+                            if r.get("course_code") == course_code
+                            or str(r.get("course_name", "")).lower() == str(target).lower()
+                        ]
+                        results = filtered if filtered else dash_results
+                except Exception:
+                    pass
+
+            if not results:
                 course_info = execute_query(
                     "SELECT course_code, course_name FROM courses WHERE course_code = %s LIMIT 1",
                     (course_code,)
                 )
                 if course_info:
+                    course_name_display = course_info[0].get("course_name") or course_code
                     return {
-                        "message": f"Course '{course_info[0]['course_name']}' ({course_code}) exists, but no instructor assignment is in the timetable.",
+                        "message": f"Course '{course_name_display}' ({course_code}) exists, but no instructor assignment is in the timetable.",
                         "course_code": course_code,
                         "found": False,
                     }

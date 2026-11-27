@@ -58,17 +58,36 @@ class AttendanceTool(BaseTool):
             "One of: 'student_summary', 'course_summary', 'risk_list', "
             "'calculate_classes_needed', 'calculate_classes_can_miss'"
         ),
-        "usn": "Student USN (optional)",
-        "name": "Student Name (optional)",
+        "usn": "Student USN / roll number, e.g. '1BM22CS001' (optional, use this OR name)",
+        "name": "Student full name (optional, use this OR usn)",
         "course_code": "Course Code (optional)",
         "target_pct": "Target attendance percentage, e.g. 75.0 or 85.0 (optional, default 75.0)"
     }
 
     def execute(self, params: Dict[str, Any]) -> Any:
         action = params.get("action")
-        usn = params.get("usn")
-        name = params.get("name")
-        course_code = params.get("course_code")
+
+        # ── Normalise aliased keys that the LLM sometimes emits ─────────────
+        # e.g. "usn/name" (from reading the param description literally),
+        # "student_usn", "student_name", "student_id", "roll_no", etc.
+        usn = (
+            params.get("usn")
+            or params.get("usn/name")
+            or params.get("student_usn")
+            or params.get("student_id")
+            or params.get("roll_no")
+            or params.get("roll_number")
+        )
+        name = (
+            params.get("name")
+            or params.get("student_name")
+            or params.get("student")
+        )
+        # If the value looks like a USN (e.g. "1BM22CS001") but landed in `name`, move it.
+        if name and not usn and len(name) >= 8 and name[:1].isdigit():
+            usn, name = name, None
+
+        course_code = params.get("course_code") or params.get("course")
         target_pct_raw = params.get("target_pct", 75.0)
         try:
             target_pct = float(target_pct_raw)
