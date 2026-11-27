@@ -174,3 +174,59 @@ body {
   animation: spotlight 2s ease .75s 1 forwards;
 }
 
+/* ── Bento Grid Compositor-Only Animations ────────────────────────────── */
+
+@keyframes bento-wave {
+  0%, 100% { transform: scaleY(0.3); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes bento-orb-pulse {
+  0%, 100% { transform: scale(0.96); opacity: 0.3; }
+  50% { transform: scale(1.05); opacity: 0.42; }
+}
+
+@keyframes bento-scan {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(58px); }
+}
+
+@keyframes bento-flow-down {
+  0% { transform: translateY(-16px); opacity: 0; }
+  20%, 80% { opacity: 1; }
+  100% { transform: translateY(112px); opacity: 0; }
+}
+
+@keyframes bento-flow-up {
+  0% { transform: translateY(112px); opacity: 0; }
+  20%, 80% { opacity: 1; }
+  100% { transform: translateY(-32px); opacity: 0; }
+}
+
+@keyframes bento-ripple {
+  0% { transform: scale(1); opacity: 0.5; }
+  100% { transform: scale(2); opacity: 0; }
+}
+
+@keyframes bento-node-pulse {
+  0%, 100% { transform: scale(0.8); }
+  50% { transform: scale(1.35); }
+}
+
+@keyframes bento-dash {
+  0% { stroke-dashoffset: 180; }
+  50% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -180; }
+}
+
+.bento-paused * {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bento-section * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
