@@ -2,11 +2,11 @@
 
 import { useState, useRef, useEffect, useImperativeHandle, forwardRef, FormEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Bot, User, Loader2, Trash2 } from "lucide-react";
+import { Send, Bot, User, Loader2, Trash2, Paperclip, CheckCircle2, XCircle } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
-import { ChatMessage, sendChatMessage, streamChatMessage } from "@/lib/api";
+import { ChatMessage, sendChatMessage, streamChatMessage, uploadDocument } from "@/lib/api";
 import StatusPanel from "@/components/StatusPanel";
 
 export interface ChatUIHandle {
@@ -25,8 +25,10 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<{ type: "uploading" | "success" | "error"; name?: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -77,6 +79,22 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
   const handleClearChat = () => {
     setMessages([]);
     localStorage.removeItem("erp_chat_history");
+  };
+
+  const handleFileUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const file = files[0];
+    setUploadStatus({ type: "uploading", name: file.name });
+    try {
+      await uploadDocument(file);
+      setUploadStatus({ type: "success", name: file.name });
+      setTimeout(() => setUploadStatus(null), 4000);
+    } catch {
+      setUploadStatus({ type: "error", name: file.name });
+      setTimeout(() => setUploadStatus(null), 5000);
+    }
+    // Reset file input so the same file can be re-selected
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   // Maximum conversation history turns sent to backend to balance context & token budget
@@ -318,9 +336,47 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
 
       {/* Input */}
       <div className="border-t border-border bg-background pt-2 z-10 flex flex-col">
+        {/* Upload status toast */}
+        <AnimatePresence>
+          {uploadStatus && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              className="mx-4 mb-2 overflow-hidden"
+            >
+              <div
+                className={cn(
+                  "flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium",
+                  uploadStatus.type === "uploading" && "bg-blue-500/10 text-blue-600 dark:text-blue-400",
+                  uploadStatus.type === "success" && "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+                  uploadStatus.type === "error" && "bg-red-500/10 text-red-600 dark:text-red-400"
+                )}
+              >
+                {uploadStatus.type === "uploading" && <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />}
+                {uploadStatus.type === "success" && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
+                {uploadStatus.type === "error" && <XCircle className="h-3.5 w-3.5 shrink-0" />}
+                <span className="truncate">
+                  {uploadStatus.type === "uploading" && `Uploading ${uploadStatus.name}…`}
+                  {uploadStatus.type === "success" && `${uploadStatus.name} uploaded & ready for queries`}
+                  {uploadStatus.type === "error" && `Failed to upload ${uploadStatus.name}`}
+                </span>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {bottomSlot}
         <div className="p-4 pt-2">
-          <form onSubmit={handleSubmit} className="flex items-center gap-3" suppressHydrationWarning>
+          {/* Hidden file input */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.docx,.txt,.md"
+            className="hidden"
+            onChange={(e) => handleFileUpload(e.target.files)}
+          />
+          <form onSubmit={handleSubmit} className="flex items-center gap-2" suppressHydrationWarning>
             <button
               type="button"
               onClick={handleClearChat}
@@ -329,6 +385,22 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
             >
               <Trash2 className="h-5 w-5" />
             </button>
+            {/* Upload document button */}
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.05 }}
+              whileTap={{ scale: 0.95 }}
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadStatus?.type === "uploading"}
+              className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors shrink-0 disabled:opacity-40"
+              title="Upload document for Q&A (PDF, DOCX, TXT)"
+            >
+              {uploadStatus?.type === "uploading" ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : (
+                <Paperclip className="h-5 w-5" />
+              )}
+            </motion.button>
             <input
               suppressHydrationWarning
               ref={inputRef}
