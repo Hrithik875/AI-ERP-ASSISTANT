@@ -35,6 +35,7 @@ from routes.analytics import router as analytics_router
 from routes.documents import router as documents_router
 from routes.students  import router as students_router
 from routes.database  import router as database_router
+from routes.tts_route import router as tts_router
 
 
 # Attempt auto-migration on cold start
@@ -133,6 +134,7 @@ app.include_router(analytics_router)
 app.include_router(documents_router)
 app.include_router(students_router)
 app.include_router(database_router)
+app.include_router(tts_router)
 
 # Mount local storage if in local mode
 if APP_MODE == "local":
