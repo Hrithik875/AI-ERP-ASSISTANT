@@ -441,6 +441,25 @@ export async function uploadDocument(file: File): Promise<Document> {
 }
 
 /**
+ * Request TTS synthesis for the given text.
+ * Returns a Blob (audio/wav) on success, or null on failure.
+ */
+export async function synthesizeSpeech(text: string): Promise<Blob | null> {
+  try {
+    const res = await fetch(`${API_BASE}/api/tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) return null;
+    return await res.blob();
+  } catch (err) {
+    console.warn("TTS synthesis failed:", err);
+    return null;
+  }
+}
+
+/**
  * Check backend health status.
  */
 export async function checkHealth(): Promise<{

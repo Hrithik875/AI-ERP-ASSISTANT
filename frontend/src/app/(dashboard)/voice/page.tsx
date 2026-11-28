@@ -4,11 +4,12 @@ import { useState, useRef, useCallback } from "react";
 import { motion } from "framer-motion";
 import VoiceRecorder from "@/components/VoiceRecorder";
 import ChatUI, { ChatUIHandle } from "@/components/ChatUI";
-import { sendVoiceInput } from "@/lib/api";
+import { sendVoiceInput, synthesizeSpeech } from "@/lib/api";
 
 export default function VoicePage() {
   const [status, setStatus] = useState<"idle" | "listening" | "processing" | "responding">("idle");
   const chatRef = useRef<ChatUIHandle>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const handleRecordingComplete = useCallback(async (blob: Blob) => {
     setStatus("processing");
@@ -18,6 +19,27 @@ export default function VoicePage() {
 
       // Add the transcript to chat
       chatRef.current?.addTranscript(result.text, result.response);
+
+      // Auto-play TTS audio for voice queries
+      try {
+        const audioBlob = await synthesizeSpeech(result.response);
+        if (audioBlob) {
+          const url = URL.createObjectURL(audioBlob);
+          if (audioRef.current) {
+            audioRef.current.pause();
+            URL.revokeObjectURL(audioRef.current.src);
+          }
+          const audio = new Audio(url);
+          audioRef.current = audio;
+          audio.onended = () => {
+            URL.revokeObjectURL(url);
+            audioRef.current = null;
+          };
+          await audio.play();
+        }
+      } catch (ttsErr) {
+        console.warn("Voice TTS playback failed:", ttsErr);
+      }
 
       setTimeout(() => setStatus("idle"), 1500);
     } catch {

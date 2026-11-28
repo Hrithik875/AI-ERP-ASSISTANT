@@ -1,13 +1,88 @@
 "use client";
 
-import { useState, useRef, useEffect, useImperativeHandle, forwardRef, FormEvent } from "react";
+import { useState, useRef, useEffect, useImperativeHandle, forwardRef, FormEvent, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Bot, User, Loader2, Trash2, Paperclip, CheckCircle2, XCircle } from "lucide-react";
+import { Send, Square, Bot, User, Loader2, Trash2, Paperclip, CheckCircle2, XCircle, Volume2, VolumeX } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
-import { ChatMessage, sendChatMessage, streamChatMessage, uploadDocument } from "@/lib/api";
+import { ChatMessage, sendChatMessage, streamChatMessage, uploadDocument, synthesizeSpeech } from "@/lib/api";
 import StatusPanel from "@/components/StatusPanel";
+
+// ── Speech Button (per-message TTS playback) ─────────────────────────────────
+function SpeechButton({ content }: { content: string }) {
+  const [ttsState, setTtsState] = useState<"idle" | "loading" | "playing">("idle");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+
+  const handleClick = useCallback(async () => {
+    // If already playing → stop
+    if (ttsState === "playing") {
+      audioRef.current?.pause();
+      audioRef.current = null;
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+      setTtsState("idle");
+      return;
+    }
+
+    // If loading → ignore double-click
+    if (ttsState === "loading") return;
+
+    setTtsState("loading");
+    try {
+      const blob = await synthesizeSpeech(content);
+      if (!blob) {
+        setTtsState("idle");
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      objectUrlRef.current = url;
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        objectUrlRef.current = null;
+        audioRef.current = null;
+        setTtsState("idle");
+      };
+      audio.onerror = () => {
+        URL.revokeObjectURL(url);
+        objectUrlRef.current = null;
+        audioRef.current = null;
+        setTtsState("idle");
+      };
+      await audio.play();
+      setTtsState("playing");
+    } catch {
+      setTtsState("idle");
+    }
+  }, [content, ttsState]);
+
+  return (
+    <button
+      onClick={handleClick}
+      title={ttsState === "playing" ? "Stop speaking" : "Read aloud"}
+      className={cn(
+        "inline-flex items-center gap-1 mt-2 px-2 py-1 rounded-md text-[10px] font-medium transition-colors",
+        ttsState === "playing"
+          ? "bg-primary/15 text-primary hover:bg-primary/25"
+          : "bg-accent/60 text-muted-foreground hover:text-foreground hover:bg-accent"
+      )}
+    >
+      {ttsState === "loading" ? (
+        <Loader2 className="h-3 w-3 animate-spin" />
+      ) : ttsState === "playing" ? (
+        <VolumeX className="h-3 w-3" />
+      ) : (
+        <Volume2 className="h-3 w-3" />
+      )}
+      {ttsState === "loading" ? "Loading…" : ttsState === "playing" ? "Stop" : "Listen"}
+    </button>
+  );
+}
 
 export interface ChatUIHandle {
   addTranscript: (text: string, response: string) => void;
@@ -29,6 +104,14 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activeAiIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -128,8 +211,10 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
     setMessages((prev) => [...prev, userMsg, tempAiMsg]);
     setInput("");
     setIsLoading(true);
+    activeAiIdRef.current = tempAiId;
 
-    streamChatMessage(
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = streamChatMessage(
       userMsg.content,
       history,
       (token) => {
@@ -140,6 +225,8 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
         );
       },
       (finalMsg) => {
+        abortControllerRef.current = null;
+        activeAiIdRef.current = null;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === tempAiId
@@ -155,6 +242,8 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
         inputRef.current?.focus();
       },
       (err) => {
+        abortControllerRef.current = null;
+        activeAiIdRef.current = null;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === tempAiId
@@ -171,6 +260,30 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
         inputRef.current?.focus();
       }
     );
+  };
+
+  const handleStop = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    const targetId = activeAiIdRef.current;
+    activeAiIdRef.current = null;
+
+    if (targetId) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === targetId
+            ? {
+                ...m,
+                content: m.content
+                  ? `${m.content}\n\n*(Stopped)*`
+                  : "*(Processing stopped by user)*",
+              }
+            : m
+        )
+      );
+    }
+    setIsLoading(false);
+    inputRef.current?.focus();
   };
 
   return (
@@ -290,6 +403,9 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
                     minute: "2-digit",
                   })}
                 </p>
+                {msg.role === "assistant" && msg.content && (
+                  <SpeechButton content={msg.content} />
+                )}
               </div>
               {msg.role === "user" && (
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background mt-0.5">
@@ -411,20 +527,31 @@ const ChatUI = forwardRef<ChatUIHandle, ChatUIProps>(function ChatUI(
               disabled={isLoading}
               className="flex-1 bg-accent rounded-xl px-4 py-3 text-sm text-foreground placeholder:text-muted-foreground outline-none border border-transparent focus:border-border transition-colors duration-200 disabled:opacity-50"
             />
-            <motion.button
-              suppressHydrationWarning
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              type="submit"
-              disabled={!input.trim() || isLoading}
-              className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground text-background transition-opacity disabled:opacity-30 shrink-0"
-            >
-              {isLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
+            {isLoading ? (
+              <motion.button
+                suppressHydrationWarning
+                whileHover={{ scale: 1.05 }}
+                whileTap={{ scale: 0.95 }}
+                type="button"
+                onClick={handleStop}
+                title="Stop processing"
+                className="flex h-11 w-11 items-center justify-center rounded-xl bg-red-500 text-white hover:bg-red-600 transition-colors shrink-0"
+              >
+                <Square className="h-4 w-4 fill-current" />
+              </motion.button>
+            ) : (
+              <motion.button
+                suppressHydrationWarning
+                whileHover={{ scale: 1.05 }}
+                whileTap={{ scale: 0.95 }}
+                type="submit"
+                disabled={!input.trim()}
+                title="Send message"
+                className="flex h-11 w-11 items-center justify-center rounded-xl bg-foreground text-background transition-opacity disabled:opacity-30 shrink-0"
+              >
                 <Send className="h-4 w-4" />
-              )}
-            </motion.button>
+              </motion.button>
+            )}
           </form>
         </div>
       </div>
